@@ -13,6 +13,8 @@ mise run ci
 
 `mise run ci` is the same entrypoint used by GitHub Actions. Please run it before submitting a pull request. CI runs native macOS tests with the race detector, requires at least 65% Go statement coverage, and fuzzes the bulk metadata parser for five seconds. The coverage profile is written to `bin/coverage.out`.
 
+Pull requests targeting `main` call the reusable CI workflow from `refs/heads/main` and test the pull request merge commit. The repository requires its `mandatory-qa / Local CI entrypoint` check from GitHub Actions before merging.
+
 ## Design constraints
 
 - Keep discovery read-only. Cleanup behavior requires a separate design and explicit safety review.
