@@ -12,7 +12,17 @@ actionlint
 prettier --check --prose-wrap never '**/*.md'
 goreleaser check
 go vet -buildvcs=false ./...
-go test -buildvcs=false -race ./...
+mkdir -p bin
+go test -buildvcs=false -race -coverprofile=bin/coverage.out ./...
+coverage=$(go tool cover -func=bin/coverage.out)
+printf '%s\n' "$coverage" | awk '
+  $1 == "total:" {
+    print "Go statement coverage: " $NF " (minimum 65%)"
+    passed = ($NF + 0 >= 65)
+  }
+  END { exit !passed }
+'
+go test -buildvcs=false ./internal/scan -run '^$' -fuzz '^FuzzParseBulkRecord$' -fuzztime=5s
 go build -buildvcs=false -o bin/apfsusage ./cmd/apfsusage
 govulncheck ./...
 gitleaks dir --no-banner --redact .
