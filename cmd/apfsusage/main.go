@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"runtime"
@@ -53,7 +54,7 @@ func main() {
 			fatalf("probe: %v", err)
 		}
 	case "scan":
-		if err := runScan(os.Args[2:]); err != nil {
+		if err := runScan(os.Args[2:], os.Stdout, os.Stderr); err != nil {
 			fatalf("scan: %v", err)
 		}
 	case "version":
@@ -99,9 +100,9 @@ func probe() error {
 	return nil
 }
 
-func runScan(args []string) error {
+func runScan(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("scan", flag.ContinueOnError)
-	flags.SetOutput(os.Stderr)
+	flags.SetOutput(stderr)
 	top := flags.Int("top", 20, "number of largest immediate children to report")
 	workers := flags.Int("workers", min(runtime.NumCPU(), 8), "maximum concurrent directory scans")
 	oneFileSystem := flags.Bool("one-file-system", true, "do not descend into other mounted filesystems")
@@ -122,7 +123,7 @@ func runScan(args []string) error {
 	results := make([]scan.Result, 0, flags.NArg())
 	for _, path := range flags.Args() {
 		if !*jsonOutput {
-			fmt.Fprintf(os.Stderr, "Scanning %s...\n", quotePath(path))
+			fmt.Fprintf(stderr, "Scanning %s...\n", quotePath(path))
 		}
 		result, err := scan.Path(path, scan.Options{
 			Top:           *top,
@@ -136,7 +137,7 @@ func runScan(args []string) error {
 	}
 
 	if *jsonOutput {
-		encoder := json.NewEncoder(os.Stdout)
+		encoder := json.NewEncoder(stdout)
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(scanOutput{
 			GeneratedAt: time.Now().UTC().Format(time.RFC3339),
@@ -146,50 +147,50 @@ func runScan(args []string) error {
 
 	for i, result := range results {
 		if i > 0 {
-			fmt.Println()
+			fmt.Fprintln(stdout)
 		}
-		printResult(result)
+		printResult(stdout, result)
 	}
 	return nil
 }
 
-func printResult(result scan.Result) {
-	fmt.Printf("%s\n", quotePath(result.Path))
-	fmt.Printf("  allocated:       %12s\n", humanBytes(result.AllocatedBytes))
-	fmt.Printf("  apparent:        %12s\n", humanBytes(result.ApparentBytes))
+func printResult(out io.Writer, result scan.Result) {
+	fmt.Fprintf(out, "%s\n", quotePath(result.Path))
+	fmt.Fprintf(out, "  allocated:       %12s\n", humanBytes(result.AllocatedBytes))
+	fmt.Fprintf(out, "  apparent:        %12s\n", humanBytes(result.ApparentBytes))
 	if result.ReclaimableFiles > 0 {
-		fmt.Printf("  immediate free:  %12s  (%d/%d files measured)\n",
+		fmt.Fprintf(out, "  immediate free:  %12s  (%d/%d files measured)\n",
 			humanBytes(result.ImmediateReclaimableBytes), result.ReclaimableFiles, result.Files)
 	}
-	fmt.Printf("  files:           %12d\n", result.Files)
-	fmt.Printf("  directories:     %12d\n", result.Directories)
+	fmt.Fprintf(out, "  files:           %12d\n", result.Files)
+	fmt.Fprintf(out, "  directories:     %12d\n", result.Directories)
 	if result.CloneFiles > 0 || result.SharedBlockFiles > 0 || result.SparseFiles > 0 || result.PurgeableItems > 0 || result.SyncRoots > 0 {
-		fmt.Printf("  APFS features:   %12d clones, %d may-share, %d sparse, %d purgeable, %d sync roots\n",
+		fmt.Fprintf(out, "  APFS features:   %12d clones, %d may-share, %d sparse, %d purgeable, %d sync roots\n",
 			result.CloneFiles, result.SharedBlockFiles, result.SparseFiles, result.PurgeableItems, result.SyncRoots)
 	}
-	fmt.Printf("  hard links seen: %12d\n", result.DuplicateHardLinks)
-	fmt.Printf("  skipped mounts:  %12d\n", result.SkippedMounts)
-	fmt.Printf("  unreadable dirs: %12d\n", result.UnreadableDirectories)
-	fmt.Printf("  elapsed:         %12s\n", result.Elapsed.Round(time.Millisecond))
+	fmt.Fprintf(out, "  hard links seen: %12d\n", result.DuplicateHardLinks)
+	fmt.Fprintf(out, "  skipped mounts:  %12d\n", result.SkippedMounts)
+	fmt.Fprintf(out, "  unreadable dirs: %12d\n", result.UnreadableDirectories)
+	fmt.Fprintf(out, "  elapsed:         %12s\n", result.Elapsed.Round(time.Millisecond))
 	if result.Elapsed > 0 {
-		fmt.Printf("  entries/second:  %12.0f\n", float64(result.Files+result.Directories)/result.Elapsed.Seconds())
+		fmt.Fprintf(out, "  entries/second:  %12.0f\n", float64(result.Files+result.Directories)/result.Elapsed.Seconds())
 	}
 	if result.FallbackDirectories > 0 {
-		fmt.Printf("  fallback dirs:   %12d (bulk metadata unavailable; used readdir/stat)\n", result.FallbackDirectories)
+		fmt.Fprintf(out, "  fallback dirs:   %12d (bulk metadata unavailable; used readdir/stat)\n", result.FallbackDirectories)
 	}
 	if result.Volume != nil {
-		fmt.Println("\n  Volume reconciliation")
-		fmt.Printf("  container allocated: %12s\n", humanBytes(result.Volume.AllocatedBytes))
-		fmt.Printf("  observed live tree:  %12s\n", humanBytes(result.AllocatedBytes))
-		fmt.Printf("  unobserved residual: %12s\n", humanBytes(result.Volume.ResidualBytes))
-		fmt.Println("  Residual includes other shared APFS volumes, snapshots, filesystem metadata,")
-		fmt.Println("  inaccessible paths, and measurement effects; it is not all reclaimable.")
+		fmt.Fprintln(out, "\n  Volume reconciliation")
+		fmt.Fprintf(out, "  container allocated: %12s\n", humanBytes(result.Volume.AllocatedBytes))
+		fmt.Fprintf(out, "  observed live tree:  %12s\n", humanBytes(result.AllocatedBytes))
+		fmt.Fprintf(out, "  unobserved residual: %12s\n", humanBytes(result.Volume.ResidualBytes))
+		fmt.Fprintln(out, "  Residual includes other shared APFS volumes, snapshots, filesystem metadata,")
+		fmt.Fprintln(out, "  inaccessible paths, and measurement effects; it is not all reclaimable.")
 	}
 
 	if len(result.Top) > 0 {
-		fmt.Println("\n  Largest immediate children (allocated bytes)")
+		fmt.Fprintln(out, "\n  Largest immediate children (allocated bytes)")
 		for _, item := range result.Top {
-			fmt.Printf("  %12s  %s", humanBytes(item.AllocatedBytes), quotePath(item.Path))
+			fmt.Fprintf(out, "  %12s  %s", humanBytes(item.AllocatedBytes), quotePath(item.Path))
 			var labels []string
 			if item.Role != "" {
 				labels = append(labels, item.Role)
@@ -199,31 +200,31 @@ func printResult(result scan.Result) {
 			}
 			labels = append(labels, item.Properties...)
 			if len(labels) > 0 {
-				fmt.Printf("  [%s]", strings.Join(labels, ", "))
+				fmt.Fprintf(out, "  [%s]", strings.Join(labels, ", "))
 			}
-			fmt.Println()
+			fmt.Fprintln(out)
 			if item.Producer != nil {
-				fmt.Printf("                producer: %s (%s confidence)\n",
+				fmt.Fprintf(out, "                producer: %s (%s confidence)\n",
 					quotePath(item.Producer.Identifier), item.Producer.Confidence)
 			}
 			if item.ReclaimableFiles > 0 {
-				fmt.Printf("                immediate free: %s (%d/%d files measured)\n",
+				fmt.Fprintf(out, "                immediate free: %s (%d/%d files measured)\n",
 					humanBytes(item.ImmediateReclaimableBytes), item.ReclaimableFiles, item.Files)
 			}
 		}
 	}
 	if len(result.Errors) > 0 {
-		fmt.Println("\n  Sample access/errors")
+		fmt.Fprintln(out, "\n  Sample access/errors")
 		for _, item := range result.Errors {
-			fmt.Printf("  - %s: %s\n", quotePath(item.Path), item.Error)
+			fmt.Fprintf(out, "  - %s: %s\n", quotePath(item.Path), item.Error)
 		}
 	}
 
-	fmt.Println("\n  Interpretation: allocated sizes are filesystem evidence, not Apple's private")
-	fmt.Println("  System Data classification. APFS clones can make per-file allocated totals")
-	fmt.Println("  overstate unique physical blocks. Immediate-free bytes use APFS private size")
-	fmt.Println("  where available; deleting several related clones may free additional shared")
-	fmt.Println("  blocks, while snapshots can retain blocks after deletion.")
+	fmt.Fprintln(out, "\n  Interpretation: allocated sizes are filesystem evidence, not Apple's private")
+	fmt.Fprintln(out, "  System Data classification. APFS clones can make per-file allocated totals")
+	fmt.Fprintln(out, "  overstate unique physical blocks. Immediate-free bytes use APFS private size")
+	fmt.Fprintln(out, "  where available; deleting several related clones may free additional shared")
+	fmt.Fprintln(out, "  blocks, while snapshots can retain blocks after deletion.")
 }
 
 func commandText(name string, args ...string) string {
