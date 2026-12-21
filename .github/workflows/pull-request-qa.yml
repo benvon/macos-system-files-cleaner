@@ -1,0 +1,16 @@
+name: Pull request QA
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  qa:
+    name: mandatory-qa
+    # Load the workflow from main. Checkout in the called workflow still
+    # tests the pull request merge commit supplied by this event.
+    uses: benvon/macos-system-files-cleaner/.github/workflows/ci.yml@main

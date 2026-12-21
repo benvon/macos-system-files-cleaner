@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestPathValidatesOptions(t *testing.T) {
@@ -128,5 +130,101 @@ func TestAddEntrySeparatesConfirmedClonesFromSharedBlockCandidates(t *testing.T)
 	}
 	if item.CloneFiles != 1 {
 		t.Fatalf("CloneFiles = %d, want 1", item.CloneFiles)
+	}
+}
+
+func TestPathDoesNotTraverseDirectorySymlinks(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	nested := filepath.Join(root, "nested")
+	if err := os.Mkdir(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "outside"), []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(nested, "outside-link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root, filepath.Join(nested, "cycle")); err != nil {
+		t.Fatal(err)
+	}
+
+	options := Options{Top: 1, Workers: 4, OneFileSystem: true}
+	result, err := Path(root, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Files != 0 || result.Directories != 2 || len(result.Errors) != 0 {
+		t.Errorf("unexpected scan totals for directory symlinks: %+v", result)
+	}
+	if _, err := Path(link, options); err == nil || !strings.Contains(err.Error(), "path is not a directory") {
+		t.Errorf("Path(symlink root) error = %v, want a directory error", err)
+	}
+}
+
+func TestSkipEntryMountPolicy(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name          string
+		entry         entry
+		oneFileSystem bool
+		wantSkip      bool
+	}{
+		{name: "automount trigger", entry: entry{mount: dirMountStatusTrigger}, wantSkip: true},
+		{name: "local directory", entry: entry{device: 1}, oneFileSystem: true},
+		{name: "mount on same device", entry: entry{mount: dirMountStatusMountPoint, device: 1}, oneFileSystem: true, wantSkip: true},
+		{name: "different device", entry: entry{device: 2}, oneFileSystem: true, wantSkip: true},
+		{name: "mounted filesystem allowed", entry: entry{mount: dirMountStatusMountPoint, device: 2}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			s := scanner{options: Options{OneFileSystem: test.oneFileSystem}, rootDev: 1}
+			skipped := s.skipEntry(test.entry)
+			if count := s.skippedMounts.Load(); skipped != test.wantSkip || (count == 1) != test.wantSkip {
+				t.Errorf("skipEntry() = %v, skippedMounts = %d, want skip = %v", skipped, count, test.wantSkip)
+			}
+		})
+	}
+}
+
+func TestFallbackDirectoryDoesNotFollowSymlinks(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "file"), []byte("abc"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing", filepath.Join(root, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "directory"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+
+	entries, err := fallbackDirectory(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]entryKind{"file": kindRegular, "dangling": kindSymlink, "directory": kindDirectory}
+	if len(entries) != len(want) {
+		t.Fatalf("got %d entries, want %d", len(entries), len(want))
+	}
+	for _, entry := range entries {
+		kind, ok := want[entry.name]
+		if !ok || entry.kind != kind {
+			t.Errorf("unexpected entry %q with kind %v", entry.name, entry.kind)
+		}
+		delete(want, entry.name)
+		if entry.name == "file" && entry.apparent != 3 {
+			t.Errorf("regular file apparent bytes = %d, want 3", entry.apparent)
+		}
 	}
 }
